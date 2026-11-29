@@ -11,8 +11,12 @@
 #import "XHSNativeConfig.h"
 #import "XHSNativeHeaders.h"
 #import "XHSNativeHelper.h"
+#import "XHSNativeSave.h"
 
 #pragma mark - 底栏
+
+// 只在 iOS 26 及以上加载的放在 Native 组里，用的是系统的液态玻璃；更早的系统由 XHSNativeLegacyHooks.xm
+// 换成插件自己画的仿玻璃，两边各写一份的方法也在那边。其余各系统共用
 
 // 小红书的底栏是自己画的一条，盖在系统 UITabBar 上，再把系统的内容藏掉。
 // 这里反过来：藏掉它画的那条，放出系统的，用 UITab 重新排一遍，右侧加系统的搜索标签。
@@ -20,19 +24,9 @@
 
 // 小红书把系统底栏刷成不透明的白底（换主题时还会再刷），页面因此被截在底栏上方。
 // 它刷的时机很散，直接在底栏的这几个入口上拦，保持系统默认的悬浮样子
+%group Layout
+
 %hook UITabBar
-
-- (void)setStandardAppearance:(UITabBarAppearance *)appearance {
-    %orig([XHSNativeHelper isOurTabBar:self] ? [UITabBarAppearance new] : appearance);
-}
-
-- (void)setScrollEdgeAppearance:(UITabBarAppearance *)appearance {
-    %orig([XHSNativeHelper isOurTabBar:self] ? nil : appearance);
-}
-
-- (void)setBackgroundColor:(UIColor *)color {
-    %orig([XHSNativeHelper isOurTabBar:self] ? nil : color);
-}
 
 - (void)setBackgroundImage:(UIImage *)image {
     %orig([XHSNativeHelper isOurTabBar:self] ? nil : image);
@@ -72,15 +66,10 @@
     self.tabBar.unselectedItemTintColor = UIColor.labelColor;
 }
 
-- (void)viewDidLayoutSubviews {
-    %orig;
-    UIView *legacy = [self customtabBar];
-    if (legacy.alpha > 0 && [XHSNativeHelper tabNamed:@"index"]) legacy.alpha = 0;
-    if (XHSNativeConfig.shared.tabsDirty && !self.isTabBarHidden) [XHSNativeHelper rebuildTabs];
-}
-
 - (void)setViewControllers:(NSArray<UIViewController *> *)pages animated:(BOOL)animated {
     XHSNativeConfig *config = XHSNativeConfig.shared;
+    // 低系统重排标签是直接换 viewControllers，这时不是小红书在设页面
+    if (config.rebuilding) return %orig;
     config.pages = nil;
     %orig;
     NSMutableArray<NSString *> *names = [NSMutableArray array];
@@ -108,6 +97,73 @@
     UIViewController *page = self.selectedViewController;
     NSUInteger index = page ? [config.pages indexOfObjectIdenticalTo:page] : NSNotFound;
     return index == NSNotFound ? 0 : index;
+}
+
+%end
+
+%hook XYPHHomeTabbarController
+
+- (void)showBadgeWithValue:(NSString *)value forTabBarId:(NSString *)name {
+    if (self == XHSNativeConfig.shared.tabBarController && [XHSNativeHelper hasRebuiltTabs] && name.length) {
+        NSArray *names = [XHSNativeHelper legacyTabNames:self];
+        NSUInteger index = [names indexOfObject:name];
+        if (names && index != NSNotFound) {
+            [self setBadgeValue:value forItemAtIndex:index];
+            return;
+        }
+    }
+    %orig;
+}
+
+- (id<UIViewControllerAnimatedTransitioning>)tabBarController:(UITabBarController *)controller animationControllerForTransitionFromViewController:(UIViewController *)from toViewController:(UIViewController *)to {
+    if (controller == self && [XHSNativeHelper hasRebuiltTabs]) return nil;
+    return %orig;
+}
+
+%end
+
+// 二级页面大多不设 hidesBottomBarWhenPushed（旧底栏是它自己手动藏的），系统底栏会一直浮在上面
+%hook XYPHNavigationViewController
+
+- (void)pushViewController:(UIViewController *)page animated:(BOOL)animated {
+    if (self.viewControllers.count) page.hidesBottomBarWhenPushed = YES;
+    %orig;
+}
+
+- (void)setViewControllers:(NSArray<UIViewController *> *)pages animated:(BOOL)animated {
+    for (NSUInteger i = 1; i < pages.count; i++) pages[i].hidesBottomBarWhenPushed = YES;
+    %orig;
+}
+
+%end
+
+%end
+
+%group Native
+
+%hook UITabBar
+
+- (void)setStandardAppearance:(UITabBarAppearance *)appearance {
+    %orig([XHSNativeHelper isOurTabBar:self] ? [UITabBarAppearance new] : appearance);
+}
+
+- (void)setScrollEdgeAppearance:(UITabBarAppearance *)appearance {
+    %orig([XHSNativeHelper isOurTabBar:self] ? nil : appearance);
+}
+
+- (void)setBackgroundColor:(UIColor *)color {
+    %orig([XHSNativeHelper isOurTabBar:self] ? nil : color);
+}
+
+%end
+
+%hook XYTabbarController
+
+- (void)viewDidLayoutSubviews {
+    %orig;
+    UIView *legacy = [self customtabBar];
+    if (legacy.alpha > 0 && [XHSNativeHelper tabNamed:@"index"]) legacy.alpha = 0;
+    if (XHSNativeConfig.shared.tabsDirty && !self.isTabBarHidden) [XHSNativeHelper rebuildTabs];
 }
 
 - (void)setSelectedIndex:(NSUInteger)index {
@@ -144,23 +200,6 @@
 
 %hook XYPHHomeTabbarController
 
-- (void)showBadgeWithValue:(NSString *)value forTabBarId:(NSString *)name {
-    if (self == XHSNativeConfig.shared.tabBarController && [XHSNativeHelper tabNamed:@"index"] && name.length) {
-        NSArray *names = [XHSNativeHelper legacyTabNames:self];
-        NSUInteger index = [names indexOfObject:name];
-        if (names && index != NSNotFound) {
-            [self setBadgeValue:value forItemAtIndex:index];
-            return;
-        }
-    }
-    %orig;
-}
-
-- (id<UIViewControllerAnimatedTransitioning>)tabBarController:(UITabBarController *)controller animationControllerForTransitionFromViewController:(UIViewController *)from toViewController:(UIViewController *)to {
-    if (controller == self && [XHSNativeHelper tabNamed:@"index"]) return nil;
-    return %orig;
-}
-
 %new
 - (BOOL)tabBarController:(UITabBarController *)controller shouldSelectTab:(UITab *)tab {
     if ([tab isKindOfClass:UISearchTab.class]) {
@@ -178,22 +217,7 @@
 - (void)tabBarController:(UITabBarController *)controller didSelectTab:(UITab *)tab previousTab:(UITab *)previous {
     if ([self respondsToSelector:@selector(tabBarController:didSelectViewController:)])
         [self tabBarController:controller didSelectViewController:tab.viewController];
-    if (tab == previous) [XHSNativeHelper reselectTab:tab];
-}
-
-%end
-
-// 二级页面大多不设 hidesBottomBarWhenPushed（旧底栏是它自己手动藏的），系统底栏会一直浮在上面
-%hook XYPHNavigationViewController
-
-- (void)pushViewController:(UIViewController *)page animated:(BOOL)animated {
-    if (self.viewControllers.count) page.hidesBottomBarWhenPushed = YES;
-    %orig;
-}
-
-- (void)setViewControllers:(NSArray<UIViewController *> *)pages animated:(BOOL)animated {
-    for (NSUInteger i = 1; i < pages.count; i++) pages[i].hidesBottomBarWhenPushed = YES;
-    %orig;
+    if (tab == previous) [XHSNativeHelper reselectPage:tab.viewController];
 }
 
 %end
@@ -215,19 +239,20 @@
 
 %end
 
+%end
+
 #pragma mark - 首页顶栏
 
 // 内容延伸到顶栏后面，用系统的 soft 滚动边缘；右上角的搜索进了底栏，位置换成发布。
 // 下沉布局是小红书给折叠屏写好的，这里让普通机型也用上。
 
+// 频道的隐藏、排序、改名不依赖玻璃，禁用液态玻璃时也加载
+
 %hook XYMHomeViewController
 
-- (BOOL)homeLiquidGlassEnabled {
-    return YES;
-}
-
 - (NSUInteger)defaultLandingTabPage {
-    return [XHSNativeHelper landingChannel:%orig ofHome:self];
+    NSUInteger orig = %orig;
+    return [XHSNativeHelper landingChannel:orig ofHome:self];
 }
 
 %end
@@ -235,7 +260,49 @@
 %hook XYMHomeDataSource
 
 - (NSArray *)childViewModels {
-    return [XHSNativeHelper visibleChannels:%orig];
+    NSArray *orig = %orig;
+    return [XHSNativeHelper visibleChannels:orig];
+}
+
+%end
+
+%hook XYMHomeNaviBar
+
+- (void)layoutSubviews {
+    %orig;
+    if ([XHSNativeHelper isLayoutEnabledForCurrentLaunch]) [XHSNativeHelper layoutHomeBar:self];
+    else [XHSNativeHelper customizeChannelsOfBar:self];
+}
+
+%end
+
+%group Layout
+
+%hook XYMHomeNaviBar
+
+- (void)homeThemeChanged {
+    %orig;
+    [XHSNativeHelper stripBarBackground:self];
+}
+
+- (void)setIndex:(NSInteger)index {
+    %orig;
+    [XHSNativeHelper stripBarBackground:self];
+    [XHSNativeHelper attachVisibleList];
+    // 翻页动画结束后列表才完全到位，再接一次
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.4 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ [XHSNativeHelper attachVisibleList]; });
+}
+
+%end
+
+%end
+
+%group Native
+
+%hook XYMHomeViewController
+
+- (BOOL)homeLiquidGlassEnabled {
+    return YES;
 }
 
 %end
@@ -277,26 +344,6 @@
 
 %end
 
-%hook XYMHomeNaviBar
-
-- (void)homeThemeChanged {
-    %orig;
-    [XHSNativeHelper stripBarBackground:self];
-}
-
-- (void)setIndex:(NSInteger)index {
-    %orig;
-    [XHSNativeHelper stripBarBackground:self];
-    [XHSNativeHelper attachVisibleList];
-    // 翻页动画结束后列表才完全到位，再接一次
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.4 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ [XHSNativeHelper attachVisibleList]; });
-}
-
-- (void)layoutSubviews {
-    %orig;
-    [XHSNativeHelper layoutHomeBar:self];
-}
-
 %end
 
 #pragma mark - 点点
@@ -305,14 +352,23 @@
 
 %hook XYMainFrameEntranceConfig
 - (NSString *)leftSideBarType {
-    return [XHSNativeHelper leftEntranceType:%orig];
+    NSString *orig = %orig;
+    return [XHSNativeHelper leftEntranceType:orig];
 }
 %end
 
 // 上次的入口类型会按账号缓存，启动时先用它
 %hook XYMainFrameLeftCache
 - (NSString *)type {
-    return [XHSNativeHelper leftEntranceType:%orig];
+    NSString *orig = %orig;
+    return [XHSNativeHelper leftEntranceType:orig];
+}
+%end
+
+%hook XYMHomeNaviBar
+- (void)updateHomeMenuFromConfig:(BOOL)animated {
+    if ([XHSNativeHelper keepsMenuIcon]) return;
+    %orig;
 }
 %end
 
@@ -376,6 +432,8 @@
 
 #pragma mark - 滚动联动
 
+%group Layout
+
 // UICollectionView / UITableView 各自重写了 didMoveToWindow，不一定走到 UIScrollView 的实现，三个都挂
 %hook UIScrollView
 - (void)didMoveToWindow {
@@ -408,12 +466,6 @@
 %end
 
 %hook XYPMMessageCenterViewController
-- (void)configureNavigationBarLiquidGlass {
-    %orig;
-    if (![XHSNativeConfig.shared boolForKey:kXHSNativeGlassMessages] || [self valueForKey:@"navigationGlassView"]) return;
-    for (UIBarButtonItem *item in self.navigationItem.rightBarButtonItems)
-        item.hidesSharedBackground = NO;
-}
 - (void)viewDidLayoutSubviews {
     %orig;
     [XHSNativeHelper extendTabPage:self];
@@ -424,6 +476,19 @@
 - (void)viewDidLayoutSubviews {
     %orig;
     [XHSNativeHelper extendTabPage:self];
+}
+%end
+
+%end
+
+%group Native
+
+%hook XYPMMessageCenterViewController
+- (void)configureNavigationBarLiquidGlass {
+    %orig;
+    if (![XHSNativeConfig.shared boolForKey:kXHSNativeGlassMessages] || [self valueForKey:@"navigationGlassView"]) return;
+    for (UIBarButtonItem *item in self.navigationItem.rightBarButtonItems)
+        item.hidesSharedBackground = NO;
 }
 %end
 
@@ -448,8 +513,10 @@
 - (void)layoutSubviews {
     %orig;
     static char leftKey, rightKey;
+    if (![self respondsToSelector:NSSelectorFromString(@"homeMenuButton")]) return;
     UIView *menu = [self homeMenuButton];
-    BOOL enabled = [XHSNativeConfig.shared boolForKey:kXHSNativeGlassProfile] && ![self usesDuoNavigation] && [XHSNativeHelper isVisible:menu] && menu.superview == self;
+    BOOL duo = [self respondsToSelector:NSSelectorFromString(@"usesDuoNavigation")] && [self usesDuoNavigation];
+    BOOL enabled = [XHSNativeConfig.shared boolForKey:kXHSNativeGlassProfile] && !duo && [XHSNativeHelper isVisible:menu] && menu.superview == self;
     if (enabled) [XHSNativeHelper plateOn:self key:&leftKey below:menu frame:CGRectInset(menu.frame, -6, -6) bar:kXHSNativeBarProfile];
     else ((UIView *)objc_getAssociatedObject(self, &leftKey)).hidden = YES;
 
@@ -473,7 +540,8 @@
 
 %hook XYChatBarLayout
 - (BOOL)usesGlassAppearance {
-    if (%orig) return YES;
+    BOOL orig = %orig;
+    if (orig) return YES;
     if (![XHSNativeConfig.shared boolForKey:kXHSNativeGlassChat]) return NO;
     for (UIViewController *page = [(UIViewController *)self parentViewController]; page; page = page.parentViewController) {
         if ([page isKindOfClass:%c(XYPMChatBaseViewController)]) return ![(XYPMChatBaseViewController *)page isFloating];
@@ -482,7 +550,11 @@
 }
 %end
 
+%end
+
 #pragma mark - 评论半屏
+
+%group Layout
 
 %hook XYCommentHalfBar
 - (void)layoutSubviews {
@@ -490,7 +562,7 @@
     static char glassKey;
     for (UIView *input in [(UIView *)self subviews]) {
         if (![input isKindOfClass:objc_getClass("XYNoteBasic.CommentBarStaticViewV2024")]) continue;
-        UIVisualEffectView *glass = objc_getAssociatedObject(input, &glassKey);
+        UIView *glass = objc_getAssociatedObject(input, &glassKey);
         if (![XHSNativeConfig.shared boolForKey:kXHSNativeGlassComments]) { glass.hidden = YES; return; }
         for (UIView *content in input.subviews) {
             if (content == glass) continue;
@@ -517,19 +589,271 @@
 }
 %end
 
-// 双击图片：放大，不点赞
+%end
+
+// 双击图片：进大图并放大，不点赞
 %hook XYNoteImageView
 - (void)browser:(id)browser doubleClickedAt:(NSInteger)index {
     if (!XHSNativeConfig.shared.isDoubleTapZoomEnabled) return %orig;
-    [XHSNativeHelper toggleZoomInBrowser:browser];
+    [XHSNativeHelper openGalleryZoomedFrom:browser];
 }
-- (void)browser:(id)browser indexDidChanged:(NSInteger)index {
+%end
+
+#pragma mark - 无水印保存
+
+static thread_local XYPHBaseNote *__strong *imageSaveNoteCapture;
+static char kNoteImageBatchKey;
+
+static XYPHBaseNote *noteForImageSave(XYImageSaveService *service, NSInteger index, NSString *source) {
+    XYPHBaseNote *note = nil;
+    XYPHBaseNote *__strong *previousCapture = imageSaveNoteCapture;
+    imageSaveNoteCapture = &note;
+    @try {
+        // 原生保存上下文会读取这个服务绑定的笔记。这里只读取模型，避免取到预加载的相邻笔记。
+        [service saveImageAutoTrackEventContextAt:index from:source];
+    } @finally {
+        imageSaveNoteCapture = previousCapture;
+    }
+    return note;
+}
+
+static void saveNoteImageList(XYImageSaveService *service, NSString *source, BOOL disableWatermark, NSUInteger count) {
+    __weak XYImageSaveService *weakService = service;
+    NSObject *batch = [NSObject new];
+    objc_setAssociatedObject(service, &kNoteImageBatchKey, batch, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    NSMutableIndexSet *saved = [NSMutableIndexSet indexSet];
+    [service saveImageListFrom:source disableWatermark:disableWatermark saveAllCompletion:^(NSInteger index, BOOL success) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            XYImageSaveService *service = weakService;
+            if (objc_getAssociatedObject(service, &kNoteImageBatchKey) != batch) return;
+            if (success && index >= 0 && (NSUInteger)index <= count) [saved addIndex:(NSUInteger)index];
+            if (success && saved.count < count) return;
+            objc_setAssociatedObject(service, &kNoteImageBatchKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            if (!success && [service respondsToSelector:@selector(cancelSaveImageListTask)]) [service cancelSaveImageListTask];
+            [service showResultWithIsSuccess:success];
+        });
+    }];
+}
+
+static NSString *originalLivePhotoVideoURL(id imageInfo) {
+    id video = nil;
+    @try { video = [imageInfo valueForKey:@"livePhotoVideoUrl"]; } @catch (NSException *exception) {}
+    if ([video isKindOfClass:NSURL.class]) video = [video absoluteString];
+    return [video isKindOfClass:NSString.class] && [video length] ? video : nil;
+}
+
+static BOOL offerNoteImageSaveOptions(XYImageSaveService *service, NSInteger index, NSString *source, BOOL disableWatermark, dispatch_block_t saveCurrent) {
+    if (!NSThread.isMainThread || index < 0 || !source ||
+        ![service respondsToSelector:@selector(saveImageAutoTrackEventContextAt:from:)] ||
+        ![service respondsToSelector:@selector(saveImageListFrom:disableWatermark:saveAllCompletion:)] ||
+        ![service respondsToSelector:@selector(showResultWithIsSuccess:)]) return NO;
+
+    XYPHBaseNote *note = noteForImageSave(service, index, source);
+    NSUInteger count = note.imagesList.count;
+    if (count < 2 || (NSUInteger)index >= count) return NO;
+
+    XYPHBaseNote *(^currentNote)(void) = ^{
+        XYPHBaseNote *now = noteForImageSave(service, index, source);
+        return now == note || [now.noteId isEqualToString:note.noteId] ? now : nil;
+    };
+    return [XHSNativeSave presentImageSaveOptionsInWindow:nil saveCurrent:^{
+        if ((NSUInteger)index < currentNote().imagesList.count) saveCurrent();
+    } saveAll:^{
+        NSUInteger currentCount = currentNote().imagesList.count;
+        if (currentCount > 1) saveNoteImageList(service, source, disableWatermark, currentCount);
+    } saveVideo:nil];
+}
+
+// 小红书保存别人的笔记时，图片在本地画水印，视频和实况等服务器渲染带水印的版本；
+// 笔记保存配置的 disableWatermark 为真时（自己的笔记就是这样）直接存原图、原视频。
+// disableSave 是作者关闭了保存，分享面板、长按、视频保存都看它。保存仍然走小红书自己的按钮
+%hook XYPHMediaSaveConfig
+- (BOOL)disableWatermark {
+    return XHSNativeConfig.shared.isNoWatermarkEnabled || %orig;
+}
+
+- (BOOL)disableSave {
+    if (XHSNativeConfig.shared.isSaveRestrictionIgnored) return NO;
+    return %orig;
+}
+%end
+
+// 没有保存配置的笔记补一个默认的，不然读到的 disableWatermark 是空
+%hook XYPHBaseNote
+- (NSArray *)imagesList {
+    NSArray *images = %orig;
+    if (imageSaveNoteCapture && !*imageSaveNoteCapture) *imageSaveNoteCapture = self;
+    return images;
+}
+
+- (XYPHMediaSaveConfig *)mediaSaveConfig {
+    XYPHMediaSaveConfig *config = %orig;
+    if (config || !XHSNativeConfig.shared.isNoWatermarkEnabled) return config;
+    return [objc_getClass("XYPHMediaSaveConfig") new];
+}
+%end
+
+static void (^slideSaveCompletion(XYVFVideoDownloaderManager *manager))(BOOL) {
+    return ^(BOOL success) {
+        if (success) [manager showSaveSuccess];
+        else [manager showSaveFail:nil];
+    };
+}
+
+static BOOL offerSlideSaveOptions(UIView *slides, void (^completion)(BOOL), dispatch_block_t saveVideo) {
+    UIWindow *window = slides.window;
+    if (!window) return NO;
+    return [XHSNativeSave presentImageSaveOptionsInWindow:window saveCurrent:^{
+        if (slides.window == window) [XHSNativeSave saveSlides:slides all:NO completion:completion];
+    } saveAll:^{
+        if (slides.window == window) [XHSNativeSave saveSlides:slides all:YES completion:completion];
+    } saveVideo:saveVideo];
+}
+
+static char kAskedKey;
+
+// 视频下载器自己也记着这个值，不去水印时会轮询服务器拿渲染好的带水印视频
+%hook XYVFVideoDownloaderManager
+- (BOOL)disableWatermark {
+    return XHSNativeConfig.shared.isNoWatermarkEnabled || %orig;
+}
+
+// 视频流里左右滑的图集笔记，保存的是服务器把整组拼成的一段视频。先问存哪种：
+// 当前这张、全部图片（实况存实况，静态图存原图），或者照原来存成视频
+- (void)download:(NSString *)url noteId:(NSString *)noteId videoDuration:(NSInteger)duration {
+    // 9.55 的保存先进这里，已经问过了，后面的 saveVideoToAlbumWithUrl: 不再问
+    objc_setAssociatedObject(self, &kAskedKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    UIView *slides = XHSNativeConfig.shared.isNoWatermarkEnabled ? [XHSNativeSave slidesOfNote:noteId] : nil;
+    dispatch_block_t saveVideo = ^{
+        %orig;
+    };
+    if (!offerSlideSaveOptions(slides, slideSaveCompletion(self), saveVideo)) %orig;
+}
+
+// 9.35 的保存不走上面的 download:，下载完直接进这里
+- (void)saveVideoToAlbumWithUrl:(NSString *)url {
+    BOOL asked = [objc_getAssociatedObject(self, &kAskedKey) boolValue];
+    UIView *slides = !asked && XHSNativeConfig.shared.isNoWatermarkEnabled ? [XHSNativeSave visibleSlides] : nil;
+    if (!slides) return %orig;
+    void (^done)(BOOL) = slideSaveCompletion(self);
+    if (![XHSNativeSave isMultipleImageSlides:slides]) {
+        [XHSNativeSave saveSlides:slides all:NO completion:done];
+        return;
+    }
+    dispatch_block_t saveVideo = ^{
+        %orig;
+    };
+    if (!offerSlideSaveOptions(slides, done, saveVideo)) %orig;
+}
+%end
+
+%hook XYImageSaveService
+- (void)saveImageListFrom:(NSString *)source disableWatermark:(BOOL)disableWatermark saveAllCompletion:(void (^)(NSInteger index, BOOL success))completion {
+    %orig(source, disableWatermark || XHSNativeConfig.shared.isNoWatermarkEnabled, completion);
+}
+
+- (void)saveImageAt:(NSInteger)index from:(NSString *)source disableWatermark:(BOOL)disableWatermark completion:(void (^)(BOOL success))completion {
+    dispatch_block_t saveCurrent = ^{
+        %orig;
+    };
+    if (!offerNoteImageSaveOptions(self, index, source, disableWatermark, saveCurrent)) %orig;
+}
+
+- (void)saveImageWithoutManualTrackAt:(NSInteger)index from:(NSString *)source disableWatermark:(BOOL)disableWatermark completion:(void (^)(BOOL success))completion {
+    dispatch_block_t saveCurrent = ^{
+        %orig;
+    };
+    if (!offerNoteImageSaveOptions(self, index, source, disableWatermark, saveCurrent)) %orig;
+}
+
+// 实况的视频那一段不看 disableWatermark：总是先请求 note/live_photo/save，让服务器渲染带水印的视频，
+// disableWatermark 只管封面。无水印时跳过这一步，把笔记里原始的实况视频直接交给后面的保存
+- (void)requestLivePhotoWatermarkWithImageInfo:(id)imageInfo userId:(NSString *)userId disableWatermark:(BOOL)disableWatermark startTime:(double)startTime {
+    if (!XHSNativeConfig.shared.isNoWatermarkEnabled) return %orig;
+    NSString *video = originalLivePhotoVideoURL(imageInfo);
+    if (!video) return %orig;
+    [self saveLivePhotoWatermarkWithLivePhotoVideoURL:video imageInfo:imageInfo userId:userId disableWatermark:YES startTime:startTime];
+}
+
+// 批量保存实况直接使用缓存的渲染结果，不经过单张保存的水印请求入口。
+- (void)saveLivePhotoFromCacheWithLivePhotoInfo:(id)livePhotoInfo imageInfo:(id)imageInfo userId:(NSString *)userId disableWatermark:(BOOL)disableWatermark startTime:(double)startTime {
+    if (!XHSNativeConfig.shared.isNoWatermarkEnabled ||
+        ![self respondsToSelector:@selector(saveLivePhotoWatermarkWithLivePhotoVideoURL:imageInfo:userId:disableWatermark:startTime:)]) return %orig;
+    NSString *video = originalLivePhotoVideoURL(imageInfo);
+    if (!video) return %orig;
+    [self saveLivePhotoWatermarkWithLivePhotoVideoURL:video imageInfo:imageInfo userId:userId disableWatermark:YES startTime:startTime];
+}
+%end
+
+// 作者关闭下载时，笔记功能开关里 image_download、video_download 不可用，长按面板、分享面板、视频页的保存都按它置灰
+%hook XYPHFunctionSwitchInfo
+- (BOOL)enable {
+    if (!XHSNativeConfig.shared.isSaveRestrictionIgnored) return %orig;
+    id type = nil;
+    @try { type = [self valueForKey:@"type"]; } @catch (NSException *exception) {}
+    if ([type isKindOfClass:NSString.class] && [type hasSuffix:@"_download"]) return YES;
+    return %orig;
+}
+%end
+
+// 评论区的保存：记下加载过的评论，保存时按评论 id 找回原始的视频、实况、图片地址
+%hook XYPHNoteComment
+- (void)setCommentImages:(NSArray *)images {
     %orig;
-    [XHSNativeHelper resetZoom];
+    if (images.count) [XHSNativeSave rememberComment:self];
+}
+
+- (void)setCommentVideos:(NSArray *)videos {
+    %orig;
+    if (videos.count) [XHSNativeSave rememberComment:self];
+}
+%end
+
+// 评论视频、实况原本请求服务器渲染带水印的版本
+%hook XYCommentMediaSaveService
+- (void)saveVideoWithNoteId:(NSString *)noteId commentId:(NSString *)commentId videoIndex:(NSInteger)index {
+    if (XHSNativeConfig.shared.isNoWatermarkEnabled && [XHSNativeSave saveCommentVideoWithCommentId:commentId index:index]) return;
+    %orig;
+}
+
+- (void)saveLivePhotoWithNoteId:(NSString *)noteId commentId:(NSString *)commentId userId:(NSString *)userId imageUrlString:(NSString *)imageURL inputVideoId:(NSString *)videoId {
+    if (XHSNativeConfig.shared.isNoWatermarkEnabled && [XHSNativeSave saveCommentLivePhotoWithCommentId:commentId videoId:videoId imageURL:imageURL]) return;
+    %orig;
+}
+%end
+
+// 评论里的图片走另一套保存，没有不加水印的选项，按作者 id 生成水印后和原图、AI 标识画在一起存成静态图。
+// 无水印时直接存原图数据，有动图就存动图；原图没存成退回原流程时，把水印换成透明的一像素，AI 生成内容的标识照样画
+%hook XYImageCommentManager
+- (void)saveImageWithUrl:(NSString *)url authorId:(NSString *)authorId {
+    if (!XHSNativeConfig.shared.isNoWatermarkEnabled) return %orig;
+    __weak typeof(self) weakSelf = self;
+    if (![XHSNativeSave saveCommentImageWithURL:url completion:^(BOOL success) { [weakSelf showResultWithIsSuccess:success]; }]) %orig;
+}
+
+- (UIImage *)buildWaterMarkImageWith:(UIImage *)watermark aigcImage:(UIImage *)aigcImage baseImage:(UIImage *)baseImage outImage:(id)outImage isHdr:(BOOL)isHdr {
+    if (!XHSNativeConfig.shared.isNoWatermarkEnabled) return %orig;
+    static UIImage *clear;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        UIGraphicsImageRendererFormat *format = [UIGraphicsImageRendererFormat preferredFormat];
+        format.opaque = NO;
+        clear = [[[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(1, 1) format:format] imageWithActions:^(UIGraphicsImageRendererContext *context) {}];
+    });
+    return %orig(clear, aigcImage, baseImage, outImage, isHdr);
+}
+%end
+
+// 小红书自带的「大图里双击放大」，原本是按实验下发的
+%hook XYNoteDetailExpManager
+- (BOOL)noteGalleryDoubleTapZoomExperimentEnable {
+    return XHSNativeConfig.shared.isDoubleTapZoomEnabled || %orig;
 }
 %end
 
 // 关注按钮原来是红色描边的小药丸，放进玻璃里显得碎。去掉描边只留字，字稍微加重
+%group Layout
+
 %hook XYFollowBtn
 
 - (void)layoutSubviews {
@@ -559,6 +883,8 @@
 }
 %end
 
+%end
+
 #pragma mark - 设置界面
 
 // 用小红书自己的设置组件搭：页面是 XYSettingBaseViewController，行是 StandardOption，
@@ -579,7 +905,7 @@
     %orig;
     XHSNativeSettingsPage *page = self;
     if (!page.mode) page.tableView.tableFooterView = [XHSNativeHelper settingsFooterWithWidth:CGRectGetWidth(page.tableView.bounds)];
-    if ([page.mode isEqualToString:@"order"]) [page.tableView setEditing:YES animated:NO];
+    if ([XHSNativeHelper isOrderMode:page.mode]) [page.tableView setEditing:YES animated:NO];
     [[page navBar] setValue:[XHSNativeHelper titleForMode:page.mode] forKey:@"title"];
 }
 
@@ -590,7 +916,7 @@
 
 %new
 - (BOOL)tableView:(UITableView *)table canMoveRowAtIndexPath:(NSIndexPath *)path {
-    return [((XHSNativeSettingsPage *)self).mode isEqualToString:@"order"];
+    return [XHSNativeHelper isOrderMode:((XHSNativeSettingsPage *)self).mode];
 }
 
 %new
@@ -606,13 +932,9 @@
 %new
 - (void)tableView:(UITableView *)table moveRowAtIndexPath:(NSIndexPath *)source toIndexPath:(NSIndexPath *)destination {
     if ([source isEqual:destination]) return;
-    XHSNativeConfig *config = XHSNativeConfig.shared;
-    NSMutableArray *order = [config.tabOrder mutableCopy];
-    NSString *name = order[source.row];
-    [order removeObjectAtIndex:source.row];
-    [order insertObject:name atIndex:destination.row];
-    config.tabOrder = order;
-    [[(XHSNativeSettingsPage *)self vm] setValue:[XHSNativeHelper orderRows] forKey:@"options"];
+    NSString *mode = ((XHSNativeSettingsPage *)self).mode;
+    [XHSNativeHelper moveOrderInMode:mode from:source.row to:destination.row];
+    [[(XHSNativeSettingsPage *)self vm] setValue:[XHSNativeHelper orderRowsForMode:mode] forKey:@"options"];
     // 拖动结束后，按新位置重设首尾行的圆角。
     dispatch_async(dispatch_get_main_queue(), ^{ [table reloadData]; });
     [XHSNativeHelper applySettings];
@@ -621,8 +943,7 @@
 %new
 - (void)reloadRows {
     XHSNativeSettingsPage *page = self;
-    NSArray *rows = !page.mode ? [XHSNativeHelper settingsRows]
-                               : ([page.mode isEqualToString:@"order"] ? [XHSNativeHelper orderRows] : [XHSNativeHelper percentRowsForBar:page.mode]);
+    NSArray *rows = [XHSNativeHelper rowsForMode:page.mode];
     ((void (*)(id, SEL, id))objc_msgSend)([page vm], NSSelectorFromString(@"reload:"), rows);
 }
 
@@ -631,10 +952,15 @@
 }
 
 // 开关拨动。两个参数一个是这一行的选项，一个是带开关的单元格
+// 单元格自己也响应 identity，要按类认出选项；认不出就按开关所在的行找
 - (void)didChangeValueFor:(id)first related:(id)second {
-    id option = [first respondsToSelector:NSSelectorFromString(@"identity")] ? first : second;
-    id cell = option == first ? second : first;
-    [XHSNativeHelper handleSwitch:[option valueForKey:@"identity"] on:[[cell valueForKey:@"isOn"] boolValue]];
+    Class optionClass = objc_getClass("StandardOption");
+    id option = [first isKindOfClass:optionClass] ? first : ([second isKindOfClass:optionClass] ? second : nil);
+    id control = option == first ? second : first;
+    NSString *identity = [option valueForKey:@"identity"];
+    if (![identity isKindOfClass:NSString.class] || !identity.length) identity = [XHSNativeHelper identityForSwitch:control inPage:self];
+    if (!identity.length) return;
+    [XHSNativeHelper handleSwitch:identity on:[[control valueForKey:@"isOn"] boolValue]];
 }
 
 %end
@@ -664,26 +990,29 @@
 %end
 
 %ctor {
-    // 只在小红书里生效。重签名常会改包名，所以再认一下可执行文件名
-    NSBundle *bundle = NSBundle.mainBundle;
-    if (![bundle.bundleIdentifier hasPrefix:@"com.xingin.discover"] && ![[bundle objectForInfoDictionaryKey:@"CFBundleExecutable"] isEqual:@"discover"]) return;
-    // 液态玻璃是 iOS 26 的东西，更早的系统保持原样
-    if (NSProcessInfo.processInfo.operatingSystemVersion.majorVersion < 26) return;
-
-    [XHSNativeHelper patchOlderSystems];
-    %init(XYChatBarLayout = objc_getClass("XYMessageUIKit.XYPMMessageShortcutBarLayoutViewController"),
-          XYCommentHalfBar = objc_getClass("_TtCC12XYNoteModule32CommentHalflayerBottomController4View"),
-          XYNativeSearchBar = objc_getClass("XYSearchBar.XYSearchBarV2"),
-          XYDeviceUtility = objc_getClass("XYUIKit.DeviceUtility"),
-          XYMHomeDataSource = objc_getClass("XYHomeModule.XYMHomeDataSource"),
+    %init(XYMHomeDataSource = objc_getClass("XYHomeModule.XYMHomeDataSource"),
           XYMainFrameEntranceConfig = objc_getClass("XYHomeModule.MainFrameEntranceConfigManager"),
           XYMainFrameLeftCache = objc_getClass("XYModuleInterface.MainFrameLeftCacheModel"),
           XYHomeDotsSwipeInstaller = objc_getClass("XYHomeModule.HomeDotsSwipeInstaller"),
           XYHomeService = objc_getClass("XYHomeModule.HomeServiceImp"),
+          XYNoteImageView = objc_getClass("XYNoteModule.NoteImageView"),
+          XYImageSaveService = objc_getClass("XYNoteModule.ImageSaveService"),
+          XYCommentMediaSaveService = objc_getClass("XYNoteModule.CommentMediaSaveService"));
+    if (![XHSNativeHelper isLayoutEnabledForCurrentLaunch]) return;
+
+    %init(Layout,
           XYMarketRootInterface = objc_getClass("XYShopping.MarketRootInterface"),
+          XYCommentHalfBar = objc_getClass("_TtCC12XYNoteModule32CommentHalflayerBottomController4View"),
           XYNoteDetailPage = objc_getClass("XYNoteModule.NoteDetailPageInterface"),
           XYNoteDirectionView = objc_getClass("XYNoteModule.NoteDirectionView"),
-          XYNoteImageView = objc_getClass("XYNoteModule.NoteImageView"),
           XYVFHeadView = objc_getClass("XYOldNoteModule.VFHeadView"),
           XYVFBottomEngageView = objc_getClass("XYOldNoteModule.VFBottomEngageView"));
+    // 低系统的那一份在 XHSNativeLegacyHooks.xm 里加载
+    if (![XHSNativeHelper supportsGlass]) return;
+
+    [XHSNativeHelper patchOlderSystems];
+    %init(Native,
+          XYChatBarLayout = objc_getClass("XYMessageUIKit.XYPMMessageShortcutBarLayoutViewController"),
+          XYNativeSearchBar = objc_getClass("XYSearchBar.XYSearchBarV2"),
+          XYDeviceUtility = objc_getClass("XYUIKit.DeviceUtility"));
 }

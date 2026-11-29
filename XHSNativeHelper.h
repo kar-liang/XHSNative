@@ -13,10 +13,11 @@
 #pragma mark - 视图
 
 // 垫在一组现有控件后面的胶囊形玻璃，控件本身不动。frame 传空矩形表示收起
-+ (UIVisualEffectView *)plateOn:(UIView *)owner key:(const void *)key below:(UIView *)below frame:(CGRect)frame bar:(NSString *)bar;
++ (UIView *)plateOn:(UIView *)owner key:(const void *)key below:(UIView *)below frame:(CGRect)frame bar:(NSString *)bar;
 + (void)clearBackground:(UIView *)view;
 + (BOOL)isVisible:(UIView *)view;
 + (UIView *)subviewOf:(UIView *)view named:(NSString *)className;
++ (UIViewController *)viewControllerOf:(UIView *)view;  // 视图所在的页面
 
 #pragma mark - 小红书
 
@@ -36,7 +37,9 @@
 + (void)rebuildTabs;
 + (void)openPublish;
 + (void)openSearch;
-+ (void)reselectTab:(UITab *)tab;
++ (void)openSettings;
++ (void)reselectPage:(UIViewController *)tabPage;
++ (BOOL)hasRebuiltTabs;
 
 #pragma mark - 首页顶栏
 
@@ -45,11 +48,15 @@
 + (void)useSoftTopEdge:(UIScrollView *)list;
 + (void)attachHomeBar:(UIScrollView *)list;
 + (void)attachVisibleList;
++ (void)findListIn:(UIView *)root underBar:(UIView *)bar best:(UIScrollView **)best;
 + (void)stripBarBackground:(XYMHomeNaviBar *)bar;
 + (void)layoutHomeBar:(XYMHomeNaviBar *)bar;
++ (void)customizeChannels:(UIView *)segment;
++ (void)customizeChannelsOfBar:(UIView *)bar;
 + (NSArray *)visibleChannels:(NSArray *)children;
 + (NSUInteger)landingChannel:(NSUInteger)page ofHome:(XYMHomeViewController *)home;
 + (NSString *)leftEntranceType:(NSString *)type;
++ (BOOL)keepsMenuIcon;
 
 #pragma mark - 滚动联动
 
@@ -61,8 +68,7 @@
 + (void)layoutNotePage:(UIViewController *)page;
 + (void)layoutNoteTop:(UIView *)bar;
 + (void)recenterAuthorRow:(UIView *)row;
-+ (void)toggleZoomInBrowser:(UIView *)browser;
-+ (void)resetZoom;
++ (void)openGalleryZoomedFrom:(UIView *)browser;
 + (void)layoutVideoHead:(UIView *)head;
 + (void)layoutVideoEngage:(UIView *)bar;
 
@@ -71,13 +77,22 @@
 + (NSString *)entryIdentity;
 + (id)entryOption;
 + (NSArray *)settingsRows;
-+ (NSArray *)orderRows;
++ (NSArray *)rowsForMode:(NSString *)mode;
++ (BOOL)isOrderMode:(NSString *)mode;
++ (NSArray *)orderRowsForMode:(NSString *)mode;
++ (void)moveOrderInMode:(NSString *)mode from:(NSUInteger)from to:(NSUInteger)to;
 + (NSArray *)percentRowsForBar:(NSString *)bar;
 + (NSString *)titleForMode:(NSString *)mode;
 + (UIView *)settingsFooterWithWidth:(CGFloat)width;
 + (void)handleTap:(NSString *)identity onPage:(XHSNativeSettingsPage *)page;
 + (void)handleSwitch:(NSString *)identity on:(BOOL)on;
++ (NSString *)identityForSwitch:(id)control inPage:(XHSNativeSettingsPage *)page;
 + (void)applySettings;
+
+#pragma mark - 系统版本
+
++ (BOOL)isLayoutEnabledForCurrentLaunch;
++ (BOOL)supportsGlass;
 
 #pragma mark - iOS 27.1 以下
 
